@@ -2,10 +2,12 @@
 
 A toolkit that turns a USB stick into an unattended Windows 11 installer for HP, Lenovo and Dell PCs. A Python script builds the answer file (`autounattend.xml`). A PowerShell script builds or refreshes the stick. Everything site-specific lives in config files that are never committed.
 
+> **Warning: this stick wipes disk 0, every time, with no prompt.** It runs `SELECT DISK=0` and `CLEAN` in WinPE and installs Windows there. It is built for quickly redeploying PCs, not for choosing a disk. On a PC with more than one drive, Windows does not promise which drive is disk 0, and with Intel VMD/RST on, WinPE may not see the NVMe drive at all, so disk 0 can be the wrong drive or even another USB drive. Everything on disk 0 is lost. Remove or disconnect drives you want to keep, keep the protected-PC list current, and test on a spare PC first. Use at your own risk (see [LICENSE](LICENSE)).
+
 ## What it does
 
 - Boots on UEFI PCs with Secure Boot on. The stick is plain FAT32 with the unmodified Windows ISO (install.wim is split when it is 4 GB or larger).
-- Wipes the PC's internal disk and installs Windows 11 Pro, with no prompts.
+- Wipes disk 0 and installs Windows 11 Pro, with no prompts (see the warning above).
 - Refuses to image protected PCs (a serial/UUID list) and PCs it already imaged.
 - Loads Wi-Fi and 5G drivers in WinPE, so setup has a network.
 - Logs each PC (serial, network hardware, setup logs) back to the stick.
@@ -78,5 +80,5 @@ docs/
 - Do not commit `Protected-PCs.txt`, device records or logs.
 - The Autopilot hardware hash goes to the USB only (`Tools\Autopilot\`). It is never written to the PC and never logged. Keep the CSV off shared drives and delete it after upload.
 - The answer file is copied to the PC's Panther folder during setup. It is deleted at first sign-in (domain) or before sysprep (autopilot). Wi-Fi with a key on disk is the main exposure: use `wifi = off` when the PC does not need Wi-Fi.
-- The stick wipes the first internal disk. A protected-PC list and a re-image guard exist. Test on a spare PC first.
+- The stick wipes disk 0, whatever drive that is. A protected-PC list and a re-image guard exist, but there is no disk selection. Test on a spare PC first.
 - Run `tools/portable-check` and `tools/denylist-gate` before every commit or publish.
