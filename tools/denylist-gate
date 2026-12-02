@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""denylist-gate: fail if any live site value appears in a repo (tree, index, history).
+
+Usage: python3 -I denylist-gate [--optional NAME]... [--site-dir D] [--ad-config F]
+                                [--protected F] [--denylist F] REPO_DIR
+
+Values (never keys) are loaded in memory from the site files, matched case-insensitively as
+UTF-8 and UTF-16LE, plus XML-escaped forms and, for the SSID, hex forms. Values under 4 chars
+are skipped. Output is only "<count> match(es) in <path>"; no value is ever printed.
+Exit 0 clean, 1 hit, 2 usage/missing source (fail closed). NAME for --optional:
+site, secrets, protected, adconfig, denylist.
+Defaults: site dir $DEPLOY_SITE or <repo of this script>/workstation-deploy/usb256/fresh/site.
+"""
+import configparser, html, os, re, subprocess, sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(HERE)
+SITE = os.environ.get("DEPLOY_SITE") or os.path.join(ROOT, "workstation-deploy", "usb256", "fresh", "site")
+PROT = os.path.join(ROOT, "workstation-deploy", "usb256", "fresh", "Tools", "Protected-PCs.txt")
+ADC = "/mnt/c/home/tools/Add-ComputerToOU.config.psd1"
+DENY = os.path.join(os.path.expanduser("~"), ".config", "portable-denylist.txt")
+MIN = 4
+# [site] keys whose values are generic Windows values (Wi-Fi auth type, time zone name), not company data.
+# Skipped with the owner's approval; named in the summary so the skip stays visible.
+GENERIC_KEYS = ("wifi_auth", "time_zone")
+
+
+def ini_values(path, sections):
+    cp = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        cp.read_file(f)
+    out = []
+    for s in cp.sections():
+        if sections is None or s in sections:
+            out += [v.strip() for v in cp[s].values()]
+    return out, cp
+
+
+def lines(path):
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        return [l.strip() for l in f]
+
+
+def main(argv):
+    opt, pos, a, i = set(), [], {}, 0
+    while i < len(argv):
+        t = argv[i]
+        if t in ("--optional", "--site-dir", "--ad-config", "--protected", "--denylist") and i + 1 < len(argv):
+            if t == "--optional":
+                opt.add(argv[i + 1])
+            else:
+                a[t] = argv[i + 1]
+            i += 2
+        elif t.startswith("-"):
+            print("usage error", file=sys.stderr); return 2
+        else:
+            pos.append(t); i += 1
+    if len(pos) != 1 or not os.path.isdir(pos[0]):
+        print("usage error: need one REPO_DIR", file=sys.stderr); return 2
+    repo = pos[0]
+    site = a.get("--site-dir", SITE)
+    vals, ssids = [], []
+
+    def need(name, path, fn):
+        if not os.path.isfile(path):
+            if name in opt:
+                return
+            print("denylist-gate: FAIL: source '%s' missing, cannot verify" % name, file=sys.stderr)
+            sys.exit(2)
+        fn(path)
+
+    def f_site(p):
+        v, cp = ini_values(p, {"sticks", "excluded-sticks", "stick-modes"})
+        vals.extend(v)
+        if cp.has_section("site"):
+            vals.extend(val.strip() for key, val in cp["site"].items() if key not in GENERIC_KEYS)
+        ssids.append(cp.get("site", "wifi_ssid", fallback="").strip())
+
+    def f_sec(p):
+        v, _ = ini_values(p, None); vals.extend(v)
+
+    def f_prot(p):
+        for l in lines(p):
+            if l and not l.startswith("#"):
+                vals.append(l)
+                if "=" in l:
+                    vals.extend(x.strip() for x in l.split("=", 1)[1:])
+
+    def f_ad(p):
+        for l in lines(p):
+            if l.startswith("#"):
+                continue
+            vals.extend(m.group(1) or m.group(2) for m in re.finditer(r"'([^']*)'|\"([^\"]*)\"", l))
+
+    def f_deny(p):
+        vals.extend(l for l in lines(p) if l and not l.startswith("#"))
+
+    need("site", os.path.join(site, "site.ini"), f_site)
+    need("secrets", os.path.join(site, "secrets.ini"), f_sec)
+    need("protected", a.get("--protected", PROT), f_prot)
+    need("adconfig", a.get("--ad-config", ADC), f_ad)
+    need("denylist", a.get("--denylist", DENY), f_deny)
+
+    terms = set()
+    for v in vals:
+        v = v.strip()
+        if len(v) >= MIN:
+            terms.add(v)
+    for s in ssids:
+        if len(s) >= MIN:
+            terms.add(s)
+            h = s.encode("utf-8").hex()
+            terms.add(h); terms.add(h.upper())
+    forms = set()
+    for t in terms:
+        for x in {t, html.escape(t, quote=True), html.escape(t, quote=False), html.escape(t, quote=True).replace("&#x27;", "&apos;")}:
+            for enc in ("utf-8", "utf-16-le"):
+                forms.add(x.lower().encode(enc))
+    if not forms:
+        print("denylist-gate: FAIL: no values loaded, cannot verify", file=sys.stderr); return 2
+    print("denylist-gate: skipped generic site keys: %s" % ", ".join(GENERIC_KEYS))
+    pats = re.compile(b"|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)))
+
+    def count(data):
+        return len(pats.findall(data.lower()))
+
+    hits = 0
+
+    def report(n, path):
+        nonlocal hits
+        if n:
+            hits += 1
+            print("%d match(es) in %s" % (n, path))
+
+    # working tree (skip .git)
+    for d, dn, fn in os.walk(repo):
+        dn[:] = [x for x in dn if x != ".git"]
+        for f in fn:
+            p = os.path.join(d, f)
+            try:
+                data = open(p, "rb").read()
+            except OSError:
+                continue
+            report(count(data) + count(os.path.relpath(p, repo).encode()), "tree:" + os.path.relpath(p, repo))
+
+    if os.path.isdir(os.path.join(repo, ".git")):
+        def git(*args, inp=None):
+            return subprocess.run(["git", "-C", repo] + list(args), input=inp, capture_output=True, check=True).stdout
+
+        seen = {}
+        for l in git("ls-files", "-s", "-z").split(b"\0"):
+            if l:
+                meta, path = l.split(b"\t", 1)
+                seen.setdefault(meta.split()[1].decode(), "index:" + path.decode("utf-8", "replace"))
+        revs = git("rev-list", "--all", "--objects").decode("utf-8", "replace").splitlines()
+        for l in revs:
+            sha, _, path = l.partition(" ")
+            seen.setdefault(sha, "history:" + (path or "commit-" + sha[:8]))
+        if seen:
+            shas = list(seen)
+            out = git("cat-file", "--batch", inp=("\n".join(shas) + "\n").encode())
+            pos_ = 0
+            for sha in shas:
+                eol = out.index(b"\n", pos_)
+                hdr = out[pos_:eol].split()
+                if len(hdr) < 3:
+                    pos_ = eol + 1; continue
+                size = int(hdr[2]); body = out[eol + 1:eol + 1 + size]; pos_ = eol + 1 + size + 1
+                if hdr[1] in (b"blob", b"commit", b"tag"):
+                    report(count(body), seen[sha])
+    return 1 if hits else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

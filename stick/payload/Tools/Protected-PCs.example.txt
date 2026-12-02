@@ -1,0 +1,5 @@
+# Placeholder lines only. Copy to Protected-PCs.txt (git-ignored) and list this site's protected PCs.
+# One entry per line: a serial number, or UUID=<guid>.
+SERIAL-PLACEHOLDER-1
+SERIAL-PLACEHOLDER-2
+UUID=00000000-0000-0000-0000-000000000000

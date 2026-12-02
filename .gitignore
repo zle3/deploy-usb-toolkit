@@ -1,0 +1,10 @@
+# site data and secrets never belong here
+*.ini
+!*.example.ini
+autounattend*.xml
+!autounattend.template.xml
+*.log
+site/
+*.csv
+Autopilot/
+Protected-PCs.txt

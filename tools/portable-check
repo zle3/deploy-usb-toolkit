@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""portable-check: refuse to package site or company data.
+
+Usage: portable-check [--denylist FILE] DIR
+
+Scans every file under DIR (a staged package tree) before an archive is written.
+Exit 0: clean. Exit 1: hits found (listed as file:line, value REDACTED). Exit 2: usage
+error or no denylist (fails closed: "no denylist, cannot verify").
+
+Generic rules live here. Company terms do NOT: they are read from a denylist file,
+one term per line, case-insensitive, '#' starts a comment. Default location:
+~/.config/portable-denylist.txt (override with --denylist or $PORTABLE_DENYLIST).
+The denylist itself must never be inside DIR, and its terms are never printed.
+"""
+import fnmatch
+import os
+import re
+import sys
+
+DEFAULT_DENYLIST = os.path.join(os.path.expanduser("~"), ".config", "portable-denylist.txt")
+
+# Forbidden file names (basename, case-insensitive glob) and directory names.
+FORBIDDEN_NAMES = [
+    ".env", "*.db", "*.sqlite", "*.sqlite3", "site.ini", "secrets.ini", "protected-pcs.txt",
+    "serialnumbers.csv", "nethardware.csv", "getserial.bat", "*.config.psd1",
+    "portable-denylist.txt", "*.pem", "*.key", "*.pfx", "id_rsa", "id_ed25519",
+]
+ALLOWED_NAMES = ["*.config.example.psd1", ".env.example"]
+FORBIDDEN_DIRS = ["backups", "site", "device-records", "device-logs", "stick-backup",
+                  "handoff-archive", "it-repo-dryrun", "autopilot", "drop"]
+
+# A value counts as a placeholder when it is empty or obviously a template marker.
+PLACEHOLDER = re.compile(
+    r"^\s*$|^@@[A-Z0-9_]+@@$|^\{\{.*\}\}$|^\$\{.*\}$|^\{[^{}]*\}$|^%[A-Za-z0-9_]+%$|^\$[A-Za-z_][A-Za-z0-9_]*$"
+    r"|change[-_ ]?me|placeholder|example|replace[-_ ]?me|^x{3,}$|^\*+$|^<[^<>]*>$|^\.\.\.$",
+    re.I)
+
+# Built from pieces so this file never matches its own rules.
+LT = r"(?:<|&lt;)"
+GT = r"(?:>|&gt;)"
+CONTENT_RULES = [
+    ("keyMaterial", re.compile(LT + "key" + "Material" + GT + r"([^<&]*)" + LT + "/key" + "Material" + GT, re.I)),
+    ("Password/Value", re.compile(LT + "Val" + "ue" + GT + r"([^<&]*)" + LT + "/Val" + "ue" + GT, re.I)),
+    ("Password", re.compile(LT + "Pass" + "word" + GT + r"([^<&\s][^<&]*)" + LT + "/Pass" + "word" + GT, re.I)),
+]
+PRIVATE_KEY = re.compile("-----BEGIN " + r"(?:[A-Z0-9]+ )*" + "PRIVATE " + "KEY-----")
+
+
+def name_problem(rel):
+    parts = rel.replace("\\", "/").split("/")
+    base = parts[-1].lower()
+    for d in parts[:-1]:
+        if d.lower() in FORBIDDEN_DIRS or fnmatch.fnmatch(d.lower(), "*-backup*"):
+            return "forbidden directory '%s/'" % d
+    if any(fnmatch.fnmatch(base, p) for p in ALLOWED_NAMES):
+        return None
+    for p in FORBIDDEN_NAMES:
+        if fnmatch.fnmatch(base, p):
+            return "forbidden file name (%s)" % p
+    if fnmatch.fnmatch(base, "autounattend*.xml") and "template" not in base:
+        return "generated answer file (autounattend*.xml)"
+    if base.endswith((".log", ".iso", ".wim", ".swm")):
+        return "forbidden file type"
+    return None
+
+
+def load_denylist(path):
+    if not path or not os.path.isfile(path):
+        return None
+    terms = []
+    with open(path, encoding="utf-8-sig", errors="replace") as f:
+        for line in f:
+            t = line.strip()
+            if t and not t.startswith("#"):
+                terms.append(t.lower())
+    return terms or None
+
+
+def decode(data):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if len(data) > 1 and data[1:2] == b"\x00" and data[:1] != b"\x00":
+        return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def scan(root, terms, deny_bytes):
+    hits = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames.sort()
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root)
+            prob = name_problem(rel)
+            if prob:
+                hits.append("%s: %s" % (rel, prob))
+            low_rel = rel.lower()
+            if any(t in low_rel for t in terms):
+                hits.append("%s: company term in path [REDACTED]" % rel)
+            try:
+                with open(full, "rb") as f:
+                    data = f.read()
+            except OSError as e:
+                hits.append("%s: unreadable (%s)" % (rel, e.strerror))
+                continue
+            if deny_bytes and data == deny_bytes:
+                hits.append("%s: copy of the denylist" % rel)
+                continue
+            text = decode(data)
+            for n, line in enumerate(text.splitlines(), 1):
+                low = line.lower()
+                if any(t in low for t in terms):
+                    hits.append("%s:%d: company term [REDACTED]" % (rel, n))
+                for label, rx in CONTENT_RULES:
+                    for m in rx.finditer(line):
+                        if not PLACEHOLDER.search(m.group(1).strip()):
+                            hits.append("%s:%d: %s with a real value [REDACTED]" % (rel, n, label))
+                if PRIVATE_KEY.search(line):
+                    hits.append("%s:%d: private key header" % (rel, n))
+    return hits
+
+
+def main(argv):
+    args = list(argv)
+    deny = os.environ.get("PORTABLE_DENYLIST") or DEFAULT_DENYLIST
+    if "--denylist" in args:
+        i = args.index("--denylist")
+        if i + 1 >= len(args):
+            print("usage: portable-check [--denylist FILE] DIR", file=sys.stderr)
+            return 2
+        deny = args[i + 1]
+        del args[i:i + 2]
+    if len(args) != 1 or not os.path.isdir(args[0]):
+        print("usage: portable-check [--denylist FILE] DIR", file=sys.stderr)
+        return 2
+    root = os.path.abspath(args[0])
+    terms = load_denylist(deny)
+    if terms is None:
+        print("portable-check: FAIL: no denylist, cannot verify (expected %s)" % deny, file=sys.stderr)
+        return 2
+    dabs = os.path.abspath(deny)
+    if dabs == root or dabs.startswith(root + os.sep):
+        print("portable-check: FAIL: the denylist is inside the scanned tree", file=sys.stderr)
+        return 1
+    with open(deny, "rb") as f:
+        deny_bytes = f.read()
+    hits = scan(root, terms, deny_bytes)
+    nfiles = sum(len(f) for _, _, f in os.walk(root))
+    if hits:
+        for h in hits:
+            print("portable-check: " + h)
+        print("portable-check: FAIL: %d hit(s) in %d files; archive not written" % (len(hits), nfiles))
+        return 1
+    print("portable-check: OK: 0 hits in %d files (%d denylist terms)" % (nfiles, len(terms)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
