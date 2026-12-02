@@ -5,32 +5,26 @@ For technicians who only prepare Autopilot devices. The stick is already built i
 ## Flow
 
 1. Plug the stick into the PC.
-2. Boot from the stick (boot-menu key varies by vendor).
+2. Boot from the stick (boot-menu key varies by vendor). The stick wipes disk 0 (see the README warning).
 3. The PC installs Windows with network drivers loaded in WinPE. No input is needed. The PC restarts by itself.
-4. Windows starts in audit mode and signs in by itself.
-5. If Wi-Fi is configured, the PC connects to it.
-6. The script runs vendor driver updates: `Update-Workstation.ps1 -Lab -SkipWindowsUpdate`, from a temp repo, capped at 90 minutes. It never restarts the PC and never updates BIOS or firmware.
-7. The script saves the hardware hash CSV to `<USB>\Tools\Autopilot\`.
-8. The script runs `sysprep /oobe /shutdown`. The PC powers off.
-9. Remove the stick. The PC is ready for the end user.
+4. Near the end of setup, before the first setup screen, `Tools\Autopilot-Capture.ps1` runs from the stick on its own. It saves the hardware hash CSV to `<USB>\Tools\Autopilot\` and deletes `Wifi.xml`. There is no audit mode, no sysprep, and no driver or update step: those come from the RMM after enrollment.
+5. The PC stops at the first OOBE screen (region). Turn it off there: hold the power button, or press Shift+F10 and run `shutdown /s /t 0`.
+6. Remove the stick. The PC is untouched and ready for the end user's OOBE and Autopilot.
 
-Leave the stick in until the PC has powered off.
+Leave the stick in until the first OOBE screen shows.
 
 ## Logs
 
-`<USB>\drop\Logs\<serial>\`. The main file is `autopilot-capture.log`. The driver step logs are copied there too. The hash is never in a log.
+`<USB>\drop\Logs\<serial>\`. The capture writes `autopilot-capture.log`: `OK on try N` means the hash is saved. The hash is never in a log.
 
 ## If it fails
 
-The script prints a red message and does not run sysprep.
+The log ends with `FAILED`, or there is no new row for the PC in the CSV. Setup still reaches the OOBE screen.
 
-1. Keep the stick in.
-2. Run `<USB>\Tools\Collect-AutopilotHash.cmd` on the PC (it asks for admin). It saves the hash to `<USB>\Tools\Autopilot\`.
-3. Delete `C:\Windows\Panther\unattend*.xml`. If you skip this, the PC returns to audit mode on every boot.
-4. Run sysprep by hand:
-   ```
-   C:\Windows\System32\Sysprep\sysprep.exe /oobe /shutdown
-   ```
+1. Keep the stick in and stay on the first OOBE screen.
+2. Press Shift+F10. A command prompt opens (already running as administrator).
+3. Run `<USB>\Tools\Collect-AutopilotHash.cmd` (for example `D:\Tools\Collect-AutopilotHash.cmd`). It saves the hash to `<USB>\Tools\Autopilot\`.
+4. Turn the PC off: `shutdown /s /t 0`.
 5. Check `drop\Logs\<serial>\autopilot-capture.log` for the reason.
 
 ## Upload the hash to Intune
@@ -42,8 +36,7 @@ The script prints a red message and does not run sysprep.
 
 ## Known caveats
 
-- Audit mode is not yet field-tested on real PCs.
+- The automatic capture runs during setup, before OOBE. It is not yet field-tested on real PCs; the Shift+F10 fallback is the method Microsoft documents.
+- With `wifi = on`, the site Wi-Fi profile is in Windows, so OOBE and Autopilot can connect on their own. The key also stays in plain text in `C:\Windows\Panther\unattend.xml` until something removes it (for example an RMM script after enrollment). Use `wifi = off` when the end user picks their own network.
 - Wi-Fi dongles that work only through USB do not get a Wi-Fi profile in this mode.
-- BIOS and firmware are not updated in this mode.
-- The Wi-Fi profile is expected to survive `sysprep /oobe`. This is unverified.
-- The driver step skips Windows Update. A pending restart is only logged; the next boot after sysprep finishes the installs.
+- No drivers beyond the WinPE network drivers, no BIOS or firmware, and no Windows Update in this mode. The RMM handles them after enrollment.

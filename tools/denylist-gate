@@ -9,15 +9,16 @@ UTF-8 and UTF-16LE, plus XML-escaped forms and, for the SSID, hex forms. Values 
 are skipped. Output is only "<count> match(es) in <path>"; no value is ever printed.
 Exit 0 clean, 1 hit, 2 usage/missing source (fail closed). NAME for --optional:
 site, secrets, protected, adconfig, denylist.
-Defaults: site dir $DEPLOY_SITE or <repo of this script>/workstation-deploy/usb256/fresh/site.
+Defaults: site dir $DEPLOY_SITE or <repo>/site, protected list <repo>/stick/payload/Tools/Protected-PCs.txt,
+AD config <repo>/tools/Add-ComputerToOU.config.psd1.
 """
 import configparser, html, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 ROOT = os.path.dirname(HERE)
-SITE = os.environ.get("DEPLOY_SITE") or os.path.join(ROOT, "workstation-deploy", "usb256", "fresh", "site")
-PROT = os.path.join(ROOT, "workstation-deploy", "usb256", "fresh", "Tools", "Protected-PCs.txt")
-ADC = "/mnt/c/home/tools/Add-ComputerToOU.config.psd1"
+SITE = os.environ.get("DEPLOY_SITE") or os.path.join(ROOT, "site")
+PROT = os.path.join(ROOT, "stick", "payload", "Tools", "Protected-PCs.txt")
+ADC = os.path.join(ROOT, "tools", "Add-ComputerToOU.config.psd1")
 DENY = os.path.join(os.path.expanduser("~"), ".config", "portable-denylist.txt")
 MIN = 4
 # [site] keys whose values are generic Windows values (Wi-Fi auth type, time zone name), not company data.
@@ -70,8 +71,11 @@ def main(argv):
         fn(path)
 
     def f_site(p):
-        v, cp = ini_values(p, {"sticks", "excluded-sticks", "stick-modes"})
+        v, cp = ini_values(p, {"sticks", "excluded-sticks"})
         vals.extend(v)
+        # [stick-modes]: the keys are stick serials or IDs; the values are only "domain" or "autopilot".
+        if cp.has_section("stick-modes"):
+            vals.extend(key.strip() for key in cp["stick-modes"].keys())
         if cp.has_section("site"):
             vals.extend(val.strip() for key, val in cp["site"].items() if key not in GENERIC_KEYS)
         ssids.append(cp.get("site", "wifi_ssid", fallback="").strip())

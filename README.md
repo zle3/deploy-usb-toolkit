@@ -9,11 +9,11 @@ A toolkit that turns a USB stick into an unattended Windows 11 installer for HP,
 - Boots on UEFI PCs with Secure Boot on. The stick is plain FAT32 with the unmodified Windows ISO (install.wim is split when it is 4 GB or larger).
 - Wipes disk 0 and installs Windows 11 Pro, with no prompts (see the warning above).
 - Refuses to image protected PCs (a serial/UUID list) and PCs it already imaged.
-- Loads Wi-Fi and 5G drivers in WinPE, so setup has a network.
+- Loads Wi-Fi and 5G drivers in WinPE and adds them to the installed Windows, so OOBE and Autopilot have a network.
 - Logs each PC (serial, network hardware, setup logs) back to the stick.
 - Runs in one of two modes:
   - `domain`: local admin, vendor updates at first sign-in, domain-join prompt.
-  - `autopilot`: install, audit mode, vendor driver updates, hardware-hash capture to the stick, sysprep.
+  - `autopilot`: install, hardware-hash capture to the stick at the end of setup, then stop at the first OOBE screen for the end user. No audit mode, no sysprep, no drivers or updates (the RMM does those).
 - Wi-Fi can be switched on or off in the answer file (`wifi = on|off` in `site.ini`).
 
 See [docs/modes.md](docs/modes.md) for the mode and Wi-Fi details and [docs/autopilot-quickstart.md](docs/autopilot-quickstart.md) for the technician flow.
@@ -79,6 +79,6 @@ docs/
 - Never commit `site.ini`, `secrets.ini` or any generated `autounattend*.xml`. The answer files hold the Wi-Fi key and admin password in plain text, because Windows Setup needs them there. The `.gitignore` blocks them. Treat generated answer files as secrets.
 - Do not commit `Protected-PCs.txt`, device records or logs.
 - The Autopilot hardware hash goes to the USB only (`Tools\Autopilot\`). It is never written to the PC and never logged. Keep the CSV off shared drives and delete it after upload.
-- The answer file is copied to the PC's Panther folder during setup. It is deleted at first sign-in (domain) or before sysprep (autopilot). Wi-Fi with a key on disk is the main exposure: use `wifi = off` when the PC does not need Wi-Fi.
+- The answer file is copied to the PC's Panther folder during setup. It is deleted at first sign-in (domain). In autopilot mode it stays on the PC (there is no sign-in step of ours to delete it), so with `wifi = on` the Wi-Fi key is on disk in plain text until something removes it. Use `wifi = off` for autopilot unless PCs must join the site Wi-Fi at OOBE, and remove `C:\Windows\Panther\unattend*.xml` with the RMM after enrollment.
 - The stick wipes disk 0, whatever drive that is. A protected-PC list and a re-image guard exist, but there is no disk selection. Test on a spare PC first.
 - Run `tools/portable-check` and `tools/denylist-gate` before every commit or publish.

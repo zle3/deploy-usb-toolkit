@@ -124,7 +124,7 @@ function Copy-WithProgress( [string] $From, [string] $To, [string] $What, [strin
   $q = { if( $args[0] -match '\s' ) { '"' + $args[0].TrimEnd( '\' ) + '"' } else { $args[0] } }
   $vol = { $v = Get-Volume -DriveLetter $To.Substring( 0, 1 ); $v.Size - $v.SizeRemaining }
   $used0 = & $vol; $started = [datetime]::Now
-  $p = Start-Process -FilePath 'robocopy.exe' -ArgumentList ( @( ( & $q $From ), ( & $q $To ) ) + @( $opts | ForEach-Object { & $q $_ } ) + "/LOG:$log" ) -NoNewWindow -PassThru -RedirectStandardOutput "$log.out"
+  $p = Start-Process -FilePath 'robocopy.exe' -ArgumentList ( @( ( & $q $From ), ( & $q $To ) ) + @( $opts | ForEach-Object { & $q $_ } ) + ( '/LOG:"{0}"' -f $log ) ) -NoNewWindow -PassThru -RedirectStandardOutput "$log.out"
   $handle = $p.Handle  # keeps ExitCode readable after exit
   while( -not $p.WaitForExit( 1000 ) ) {
     # robocopy logs each file as it starts it: all but the last logged file are finished.
@@ -230,15 +230,13 @@ function Move-StickLogs( [string] $Root, [string] $Dest = $deviceLogs ) {
 $iso = $null
 $logsKept = 0
 try {
-  if( -not ( Test-Path -LiteralPath "$payload\autounattend.xml" ) ) { throw "Payload missing: $payload\autounattend.xml" }
   # Protected-PC guard (pe.cmd never images a PC on Tools\Protected-PCs.txt). Refuse to build a stick without it,
-  # before any wipe or copy: no list or no entries, or an answer file without the Check-Protected.vbs step.
+  # before any wipe or copy: no list or no entries. (The chosen answer file is checked for the Check-Protected.vbs step below.)
   $protList = "$payload\Tools\Protected-PCs.txt"
   if( -not ( Test-Path -LiteralPath $protList -PathType 'Leaf' ) ) { throw "Payload missing: $protList (protected-PC list; the stick would refuse to image every PC)." }
   $protEntries = @( Get-Content -LiteralPath $protList | ForEach-Object { ( $_ -replace '\s', '' ) } | Where-Object { $_ -and -not $_.StartsWith( '#' ) -and $_ -ne 'UUID=' } )
   if( -not $protEntries.Count ) { throw "$protList has no entries. Add at least one serial or UUID= line." }
   if( -not ( Test-Path -LiteralPath "$payload\Tools\Check-Protected.vbs" -PathType 'Leaf' ) ) { throw "Payload missing: $payload\Tools\Check-Protected.vbs" }
-  if( -not ( Select-String -LiteralPath "$payload\autounattend.xml" -SimpleMatch -Pattern 'Check-Protected.vbs' -Quiet ) ) { throw "$payload\autounattend.xml has no Check-Protected.vbs step. Regenerate it with build-autounattend.py." }
   "Protected PCs: $( $protEntries.Count ) entr$( if( $protEntries.Count -eq 1 ) { 'y' } else { 'ies' } ) in $protList"
   # Stick ID and exclusions (site.ini), before the disk is touched.
   $cfg = Get-StickConfig
@@ -375,7 +373,8 @@ try {
   Get-Volume -DriveLetter $L | Format-Table DriveLetter, FileSystemLabel, FileSystem, Size, SizeRemaining -AutoSize
   "Deploy mode: $Mode"
   'DONE'
-} catch { "ERROR: $_" } finally {
+} catch { "ERROR: $_"; $failed = $true } finally {
   if( $iso ) { Dismount-DiskImage -ImagePath $iso.ImagePath | Out-Null }
   Stop-Transcript
 }
+if( $failed ) { exit 1 }

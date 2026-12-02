@@ -51,6 +51,7 @@ function Get-Records( [string] $Name ) {
 # PCI and USB IDs covered by the INFs already in $WinPEDriver$ (Intel ships UTF-16 INFs; Get-Content reads both).
 function Get-CoveredIds {
   $ids = @{}
+  if( -not ( Test-Path -LiteralPath $drivers ) ) { New-Item -Path $drivers -ItemType 'Directory' -Force | Out-Null }
   foreach( $f in Get-ChildItem -LiteralPath $drivers -Recurse -File -Filter '*.inf' ) {
     $text = Get-Content -LiteralPath $f.FullName -Raw
     foreach( $i in @( Get-PciIds $text ) + @( Get-UsbIds $text ) ) { $ids[$i] = $true }
@@ -180,6 +181,7 @@ try {
   $still = @( $missing.Keys | Where-Object { -not $have[$_] } | Sort-Object )
   if( $still.Count ) { "WARN: still not covered: $( $still -join ' ' )" } else { 'All Lenovo Wi-Fi hardware is now covered.' }
   'Next: refresh each stick with New-DeployStick.cmd -Serial <USB disk serial>.'
-} catch { "ERROR: $_" } finally {
+} catch { "ERROR: $_"; $failed = $true } finally {
   Stop-Transcript
 }
+if( $failed ) { exit 1 }

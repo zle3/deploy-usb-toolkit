@@ -4,7 +4,7 @@ Instructions for AI coding agents (Claude Code, Codex, others) working in this r
 
 ## What this is
 
-Toolkit that turns a USB stick into an unattended Windows 11 installer (HP, Lenovo, Dell). A Python generator fills an XML template to make the answer file (`autounattend*.xml`). PowerShell builds or refreshes the stick. Two modes: `domain` (local admin, update suite, domain-join prompt) and `autopilot` (install, audit mode, driver updates, hardware-hash capture to the stick, sysprep). Wi-Fi is on or off per site. All site data lives outside the repo.
+Toolkit that turns a USB stick into an unattended Windows 11 installer (HP, Lenovo, Dell). A Python generator fills an XML template to make the answer file (`autounattend*.xml`). PowerShell builds or refreshes the stick. Two modes: `domain` (local admin, update suite, domain-join prompt) and `autopilot` (install, hardware-hash capture to the stick at the end of specialize, stop at the first OOBE screen; no audit mode, sysprep, drivers or updates). Wi-Fi is on or off per site. All site data lives outside the repo.
 
 Repo map:
 
@@ -13,9 +13,9 @@ Repo map:
 - `generator/site.example.ini`, `generator/secrets.example.ini`: config templates.
 - `stick/New-DeployStick.cmd` / `.ps1`: build or refresh a stick (`-Serial`, `-IsoPath`, `-Mode`). Wipes the stick on a rebuild.
 - `stick/Update-WifiDrivers.cmd` / `.ps1`: report and fill Wi-Fi driver gaps from logged hardware.
-- `stick/payload/Tools/Autopilot-Capture.ps1`: audit-mode step: driver updates, hash to USB, delete Panther unattend, sysprep.
+- `stick/payload/Tools/Autopilot-Capture.ps1`: autopilot step, last specialize command: hash to USB, delete `Wifi.xml`. Always exits 0.
 - `stick/payload/Tools/Check-Protected.vbs`: protected-PC guard used by WinPE.
-- `stick/payload/Tools/Collect-AutopilotHash.cmd`: manual hash capture to the USB when the audit step fails.
+- `stick/payload/Tools/Collect-AutopilotHash.cmd`: manual hash capture to the USB (Shift+F10 at OOBE) when the automatic capture fails.
 - `stick/payload/Tools/Log-Serial.vbs`, `Log-NetHardware.vbs`, `Save-PeLogs.vbs`, `Pending-Age.vbs`: WinPE logging and re-image guard helpers (VBScript).
 - `stick/payload/Tools/Collect-*.cmd` / `.ps1`, `Run-Updates.cmd`: log and diagnostics collection, update launcher.
 - `stick/payload/Tools/Updates/`: vendor update suite (`Update-Workstation.ps1`, HP/Dell/Lenovo runners, `Save-AutopilotHash.ps1`).
@@ -97,8 +97,8 @@ powershell.exe -NoProfile -File "$(wslpath -w "$T/ast.ps1")" -Path '<winpath>'
 
 ## Mode invariants
 
-- Autopilot mode has no `LocalAccounts`, no `AutoLogon`, no OOBE skips and no `FirstLogon`. It does have `Reseal` to audit mode.
-- `Autopilot-Capture.ps1` must delete the Panther `unattend*.xml` files before sysprep. If not, Reseal=Audit loops and the PC returns to audit mode on every boot.
+- Autopilot mode has no `LocalAccounts`, no `AutoLogon`, no OOBE skips, no `FirstLogon`, no `Reseal`/audit mode and no sysprep. Its only extra step is the specialize capture line.
+- `Autopilot-Capture.ps1` never fails setup (always exit 0) and never installs drivers or updates; the RMM does those after enrollment.
 - `wifi = off` leaves no `keyMaterial`, no `Wifi.xml` and no `netsh wlan` lines. The generator checks this.
 - The never-sleep, never-hibernate power policy (specialize) applies in both modes.
 
@@ -118,10 +118,8 @@ powershell.exe -NoProfile -File "$(wslpath -w "$T/ast.ps1")" -Path '<winpath>'
 
 From `docs/autopilot-quickstart.md`:
 
-- Audit mode is not yet field-tested on real PCs.
-- The Wi-Fi profile surviving `sysprep /oobe` is unverified.
+- The automatic hash capture during specialize is not yet field-tested on real PCs (Shift+F10 at OOBE is the documented fallback).
+- With `wifi = on`, autopilot leaves the key in `Panther\unattend.xml` until the RMM removes it.
 - USB-only Wi-Fi dongles get no Wi-Fi profile in autopilot mode.
-- BIOS and firmware are not updated in autopilot mode.
-- The driver step skips Windows Update. A pending restart is only logged.
 
 Say so when a change touches these. Do not claim they work.

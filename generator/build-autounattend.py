@@ -21,11 +21,11 @@
 # Modes:
 #   domain (default): local admin + autologon, OOBE skips, FirstLogon.ps1 (rename to the BIOS serial,
 #     Update-Workstation.ps1 -FirstBoot, domain-join prompt task). pe.cmd stages C:\it-repo and FirstBoot.pending.
-#   autopilot: no local account, no autologon, no OOBE skips, no FirstLogon.ps1 (so no rename) and no
-#     HideWirelessSetupInOOBE. oobeSystem reseals to audit mode (Microsoft-Windows-Deployment Reseal Mode=Audit);
-#     in auditUser one RunSynchronous line finds \Tools\Autopilot-Capture.ps1 on drive D-Z and runs it. That script
-#     captures the hash to the stick, deletes C:\Windows\Panther\unattend*.xml and any Wifi.xml, and runs
-#     sysprep /oobe /shutdown. pe.cmd skips the C:\it-repo copy and FirstBoot.pending.
+#   autopilot: no local account, no autologon, no OOBE skips, no FirstLogon.ps1 (so no rename), no
+#     HideWirelessSetupInOOBE, no audit mode and no sysprep. The last specialize command finds \Tools\Autopilot-Capture.ps1
+#     on drive D-Z and runs it (as SYSTEM): it saves the hardware hash to the stick and deletes Wifi.xml. Setup then
+#     stops at the first OOBE screen, untouched, for the end user. No vendor drivers or updates (the RMM does those).
+#     pe.cmd skips the C:\it-repo copy and FirstBoot.pending.
 #   Both modes: pe.cmd guards and logs, time zone, specialize (GP network wait, never-sleep power policy,
 #     net accounts /maxpwage:UNLIMITED).
 # Wi-Fi:
@@ -158,30 +158,29 @@ if not wifi:
     s = swap(s, '\t{\n\t\tnetsh.exe wlan connect name="@@WIFI_SSID@@" ssid="@@WIFI_SSID@@";\n\t};\n', '',
              'Specialize netsh wlan connect')
 
-# Autopilot: no local account, autologon, OOBE skips or FirstLogon.ps1; reseal to audit mode, capture there.
+# Autopilot: no local account, autologon, OOBE skips or FirstLogon.ps1; capture the hash at the end of specialize.
 if autopilot:
     oobe = s.index('<settings pass="oobeSystem">')
     shell = '\t\t<component name="Microsoft-Windows-Shell-Setup" '
     a = s.find(shell, oobe); b = s.find('\t\t</component>\n', a)
     if a < 0 or b < 0 or s.find(shell, a + 1) >= 0 or s.find('</settings>', oobe) < b:
         fail(f'{src}: oobeSystem Microsoft-Windows-Shell-Setup component not found once.')
-    s = s[:a] + ('\t\t<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">\n'
-                 '\t\t\t<Reseal>\n\t\t\t\t<Mode>Audit</Mode>\n\t\t\t</Reseal>\n\t\t</component>\n') + s[b + len('\t\t</component>\n'):]
+    s = s[:a] + s[b + len('\t\t</component>\n'):]
     s = cut(s, '\t\t<File path="C:\\Windows\\Setup\\Scripts\\FirstLogon.ps1">\n', '\t\t</File>\n', 'FirstLogon.ps1 file')
-    # Audit mode signs in as the built-in Administrator and runs auditUser. One line: the first drive (D-Z) with
-    # \Tools\Autopilot-Capture.ps1 runs it; the script ends in sysprep /oobe /shutdown, "exit" stops the loop anyway.
+    # Last specialize command (SYSTEM): the first drive (D-Z) with \Tools\Autopilot-Capture.ps1 runs it. The script never
+    # fails setup (always exit 0); "exit" stops the loop after the first stick found.
     capture = ('cmd.exe /c for %d in (D E F G H I J K L M N O P Q R S T U V W X Y Z) do @if exist %d:\\Tools\\Autopilot-Capture.ps1 '
                '(powershell.exe -NoProfile -ExecutionPolicy Bypass -File %d:\\Tools\\Autopilot-Capture.ps1 &amp; exit)')
     if len(html.unescape(capture)) > 259:
-        fail(f'auditUser command is {len(html.unescape(capture))} characters, over 259.')
-    s = swap(s, '\t<settings pass="auditUser"></settings>\n',
-             '\t<settings pass="auditUser">\n'
-             '\t\t<component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">\n'
-             '\t\t\t<RunSynchronous>\n\t\t\t\t<RunSynchronousCommand wcm:action="add">\n\t\t\t\t\t<Order>1</Order>\n'
-             '\t\t\t\t\t<Description>Autopilot hash capture, then sysprep /oobe /shutdown</Description>\n'
-             f'\t\t\t\t\t<Path>{capture}</Path>\n'
-             '\t\t\t\t</RunSynchronousCommand>\n\t\t\t</RunSynchronous>\n\t\t</component>\n\t</settings>\n',
-             'empty auditUser pass')
+        fail(f'specialize capture command is {len(html.unescape(capture))} characters, over 259.')
+    spec = s.index('<settings pass="specialize">'); spec_end = s.index('</settings>', spec)
+    last = s.find('\t\t\t\t\t<Order>8</Order>\n', spec)
+    if last < 0 or last > spec_end or s.find('<Order>9</Order>', spec, spec_end) >= 0:
+        fail(f'{src}: specialize Order 8 not found as the last specialize command.')
+    e = s.index('\t\t\t\t</RunSynchronousCommand>\n', last) + len('\t\t\t\t</RunSynchronousCommand>\n')
+    s = (s[:e] + '\t\t\t\t<RunSynchronousCommand wcm:action="add">\n\t\t\t\t\t<Order>9</Order>\n'
+         '\t\t\t\t\t<Description>Autopilot hardware hash to the deploy USB</Description>\n'
+         f'\t\t\t\t\t<Path>{capture}</Path>\n\t\t\t\t</RunSynchronousCommand>\n' + s[e:])
 
 fill = {'TIME_ZONE': tz, 'TIME_ZONE_PE': tz.replace('(', '^(').replace(')', '^)')}  # _PE: inside pe.cmd's parenthesised echo block
 if wifi:
@@ -339,8 +338,11 @@ if autopilot:
                 'Rename-Computer', 'FirstLogon.ps1', 'it-repo\\Update-Workstation', 'FirstBoot.pending echo'):
         if bad in s:
             problems.append(f'autopilot output still has {bad}')
-    if s.count('<Reseal>\n\t\t\t\t<Mode>Audit</Mode>') != 1 or s.count('Autopilot-Capture.ps1') != 2:
-        problems.append('autopilot output lacks the Reseal Audit setting or the auditUser capture line')
+    sp = s[s.index('<settings pass="specialize">'):]; sp = sp[:sp.index('</settings>')]
+    if s.count('Autopilot-Capture.ps1') != 2 or sp.count('Autopilot-Capture.ps1') != 2:
+        problems.append('autopilot output lacks the specialize capture line')
+    if '<Reseal>' in s or '<settings pass="auditUser"></settings>' not in s:
+        problems.append('autopilot output has audit mode settings')
 else:
     for need in ('<LocalAccounts>', '<AutoLogon>', '<OOBE>', '<FirstLogonCommands>', 'Rename-Computer', 'it-repo Domain Join Prompt'):
         if need not in s:
